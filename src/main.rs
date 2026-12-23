@@ -59,9 +59,11 @@ use slog::{debug, error, o, Drain};
 use std::env;
 
 mod config;
+mod dns;
 mod ffi;
 mod handlers;
 mod protocol;
+mod resolved;
 mod work_group;
 
 use config::Config;
@@ -88,7 +90,9 @@ fn main() -> Result<()> {
         "config" => ?config,
     );
     let mut wg = WorkGroup::new();
-    let tx = spawn_workers(&mut wg, &logger, config);
+    let tx = spawn_workers(&mut wg, &logger, config.clone());
+
+    dns::spawn(&mut wg, &logger, &config)?;
 
     std::fs::create_dir_all(path.parent().expect("socket path has no parent"))?;
     std::fs::remove_file(path).ok();
@@ -173,6 +177,7 @@ fn spawn_workers(
 
     for worker_id in 0..config.worker_count {
         let rx = rx.clone();
+        let config = config.clone();
         let log = log.new(o!("thread" => format!("worker_{}", worker_id)));
 
         // ctx is ignored - the acceptor thread will close the rx channel if

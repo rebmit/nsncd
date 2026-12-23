@@ -16,6 +16,7 @@
 
 //! Configuration for nsncd.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 use std::{collections::BTreeMap, env};
 
@@ -78,11 +79,14 @@ impl std::fmt::Debug for RequestTypeSet {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Config {
     pub ignored_request_types: RequestTypeSet,
     pub worker_count: usize,
     pub handoff_timeout: Duration,
+    pub dns_listen: Option<SocketAddr>,
+    /// Interface name or index from `SYSTEMD_NSS_RESOLVE_INTERFACE`.
+    pub dns_interface: Option<String>,
 }
 
 /// Mapping from nsswitch.conf "database" name to the request types related to
@@ -177,6 +181,10 @@ impl Config {
             handoff_timeout: Duration::from_secs(
                 env_positive_usize("NSNCD_HANDOFF_TIMEOUT", 3)? as u64
             ),
+            dns_listen: env_dns_listen()?,
+            dns_interface: env::var("SYSTEMD_NSS_RESOLVE_INTERFACE")
+                .ok()
+                .filter(|v| !v.is_empty()),
         })
     }
 
@@ -191,7 +199,21 @@ impl Default for Config {
             worker_count: 8,
             handoff_timeout: Duration::from_secs(3),
             ignored_request_types: Default::default(),
+            dns_listen: None,
+            dns_interface: None,
         }
+    }
+}
+
+fn env_dns_listen() -> Result<Option<SocketAddr>> {
+    match env::var("NSNCD_DNS_LISTEN") {
+        Ok(s) if !s.is_empty() => {
+            let addr = s
+                .parse()
+                .with_context(|| format!("parsing NSNCD_DNS_LISTEN from {s}"))?;
+            Ok(Some(addr))
+        }
+        _ => Ok(None),
     }
 }
 

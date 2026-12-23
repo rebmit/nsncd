@@ -420,6 +420,41 @@ pub fn handle_request(
         return Ok(vec![]);
     }
     debug!(log, "handling request"; "request" => ?request);
+
+    // Hosts lookups go through libc (and thus the NSS stack, including
+    // libnss_resolve), which silently falls back to an unscoped lookup if the
+    // interface named in SYSTEMD_NSS_RESOLVE_INTERFACE cannot be resolved.
+    // Refuse the lookup upfront instead. A negative reply is sent (rather
+    // than closing the connection) so that glibc treats it as an
+    // authoritative "not found" instead of falling back to its own NSS
+    // modules.
+    if matches!(
+        request.ty,
+        RequestType::GETAI
+            | RequestType::GETHOSTBYNAME
+            | RequestType::GETHOSTBYNAMEv6
+            | RequestType::GETHOSTBYADDR
+            | RequestType::GETHOSTBYADDRv6
+    ) {
+        if let Some(interface) = &config.dns_interface {
+            if crate::dns::resolve_ifindex(interface).is_none() {
+                error!(log, "interface is gone, refusing hosts lookup"; "interface" => interface);
+                if matches!(request.ty, RequestType::GETAI) {
+                    let hostname = CStr::from_bytes_with_nul(request.key)
+                        .ok()
+                        .and_then(|c| c.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    return serialize_address_info(AiResponse {
+                        canon_name: hostname,
+                        addrs: Vec::new(),
+                    });
+                }
+                // HOST_NOT_FOUND
+                return serialize_hostent(Hostent::error_value(1));
+            }
+        }
+    }
     match request.ty {
         RequestType::GETPWBYUID => {
             let key = CStr::from_bytes_with_nul(request.key)?;
@@ -1507,5 +1542,37 @@ mod test {
         let result = serialize_service(None).expect("should serialize not-found service");
 
         assert_eq!(response_version_and_found(&result), (protocol::VERSION, 0));
+    }
+
+    #[test]
+    fn test_hosts_lookup_refused_when_interface_missing() {
+        let log = test_logger();
+        let config = Config {
+            dns_interface: Some("nsncd-test-missing-interface".to_string()),
+            ..Config::default()
+        };
+
+        let request = protocol::Request {
+            ty: RequestType::GETHOSTBYNAME,
+            key: b"example.com\0",
+        };
+        let response = handle_request(&log, &config, &request).unwrap();
+        assert_eq!(
+            response_version_and_found(&response),
+            (protocol::VERSION, 0)
+        );
+        // HstResponseHeader.error is the last field (offset 28): HOST_NOT_FOUND
+        assert_eq!(i32::from_ne_bytes(response[28..32].try_into().unwrap()), 1);
+
+        let request = protocol::Request {
+            ty: RequestType::GETAI,
+            key: b"example.com\0",
+        };
+        let response = handle_request(&log, &config, &request).unwrap();
+        assert_eq!(response.len(), mem::size_of::<AiResponseHeader>());
+        assert_eq!(
+            response_version_and_found(&response),
+            (protocol::VERSION, 0)
+        );
     }
 }

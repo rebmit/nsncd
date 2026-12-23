@@ -56,6 +56,21 @@ request a file descriptor pointing into internal cache structures).
 
 `NSNCD_SOCKET_PATH` may be set to override the default location of the socket.
 
+### DNS stub listener
+
+If `NSNCD_DNS_LISTEN` is set to an `address:port` (for example
+`192.0.2.53:53`), `nsncd` also serves plain DNS over UDP and TCP on that
+address. Queries are answered by asking `systemd-resolved` over its Varlink
+interface (`io.systemd.Resolve`): `ResolveHostname` for `A`/`AAAA`,
+`ResolveAddress` for `PTR`, and `ResolveRecord` (passed through in wire format)
+for every other record type. This lets non-glibc programs, which never talk to
+`/var/run/nscd/socket`, use the same resolution path as glibc programs.
+
+Lookups are scoped to a single interface: if
+`SYSTEMD_NSS_RESOLVE_INTERFACE` is set (an interface name or index), every
+Varlink lookup carries that `ifindex`, so only the DNS servers of that
+interface are used.
+
 ## Reverting unprivileged defaults
 
 1.6.0 modified the service to run as the unprivileged `_nsncd` user by default.
